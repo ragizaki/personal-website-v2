@@ -44,7 +44,7 @@ If an agent is an LLM in a loop in our simplified description, the harness is al
 - Orchestration loop
 - Context/memory management
 
-And so much more. You may have fouer componentsnd yourself asking why the experience using Opus 4.6 differs between Claude Code and Cursor despite being the same model. The answer is the harness\! They both implement these components differently, which is reflected in the end-user experience and perceived quality of the product.
+And so much more. You may at some point have questioned why the experience of using Opus 4.6 differs between Claude Code and Cursor despite being the same model. The answer is the harness\! They both implement these components differently, which is reflected in the end-user experience and perceived quality of the product.
 
 At Optro, I learned this the hard way. During early development of the Assistant, I would make what seemed like a minor change – modifying a few lines of the system prompt – and the quality and tone of the responses would shift dramatically. We had no way of quantifying how much, or to even confirm the quality of the responses. Coding for “vibes” might work for low-stakes projects, but when your customers are enterprise companies with strict compliance requirements, this doesn't cut it. We needed to lean on something more robust to enable us to make data-driven decisions. In the world of agents, this is almost always **evaluations.**
 
@@ -78,7 +78,7 @@ def judge(query: str, response: str):
     """
     )
 
-### A list of curated test cases
+# A list of curated test cases
 for test in golden_dataset:
     scores = judge(test.query, agent.run(test.query))
 ```
@@ -95,7 +95,7 @@ At Optro, we leveraged Mlflow for evals [(read their blog post](https://mlflow.o
 
 Let’s ground this in a concrete example. A common workflow for auditors would be to ensure that their highest-rated risks are mapped to controls in the system, and surfacing relevant controls for the unmapped risks. This is a highly manual process — a company can have hundreds or even thousands of risks in their system, which can take an auditor days to process, let alone analyze for common themes and gaps.
 
-Related to that flow, an auditor could ask the Assistant: “Summarize my highest-rated risks are not mapped to any controls?”
+Related to that flow, an auditor could ask the Assistant: “Summarize the gaps in my highest-rated risks that are not mapped to any controls”
 
 We can curate a test case for this query, sampled as a JSON file, with expected outputs and tool calls at each step.
 
