@@ -1,0 +1,176 @@
+---
+title: "Lessons From Building Optro AI: Agent Harness & Evals"
+publishedAt: "2026-05-10"
+summary: "Discover what an agent is, what the harness is responsible for, and how we can monitor and evaluate agent performance."
+---
+
+During my time at Optro (formerly known as AuditBoard), I led the development of the [Optro Assistant](https://optro.ai/), an agent designed to automate complex auditing workflows while keeping the human in the loop. It may help to think of it as the "Cursor for auditors".
+
+Before starting this journey, I had no idea how agents worked under the hood, and where to begin. If you're in the same boat, this post is for you.
+
+What makes a good agent harness? How do you evaluate agent outputs at scale? How do you ensure agents behave as expected in production, and catch regressions before your customers do?
+
+Hopefully I'll be able to reasonably answer all these questions by the end of this reading. Let's dive in.
+
+### What is an Agent?
+
+```python
+def run_agent(user_message: str):
+    messages = [system_prompt, user_message]
+    while True:
+        response = llm.call(messages)
+
+        if response.is_done:
+            return response.output
+
+        for tool_call in response.tool_calls:
+            tool_result = run_tool(tool_call)
+            messages.append(tool_result)
+```
+
+That’s it. At its core, an agent is essentially just a large language model in a loop. It has access to executable tools (think web search, file-system search, data querying, and any other custom logic that you would want an agent to interact with in your app/domain).
+
+At Optro, these tools largely involved data creation and querying. We’ll go into detail about the search strategy in a separate post (for now, it is enough to know that search was bucketed into keyword matching, and semantic similarity via vector search).
+
+I was pretty shocked when I first realized this. From the outside, these agents look like complete blackboxes of magic. But they all run on the same concept. What makes the experience different between Claude Code, Codex, Cursor and all the other modern coding agents is the **harness.**
+
+### What is an Agent Harness?
+
+If an agent is an LLM in a loop in our simplified description, the harness is all the extra scaffolding around it. It includes:
+
+- System prompt and LLM guidelines
+- Guardrails
+- Tool registry
+- Orchestration loop
+- Context/memory management
+
+And so much more. You may have fouer componentsnd yourself asking why the experience using Opus 4.6 differs between Claude Code and Cursor despite being the same model. The answer is the harness\! They both implement these components differently, which is reflected in the end-user experience and perceived quality of the product.
+
+At Optro, I learned this the hard way. During early development of the Assistant, I would make what seemed like a minor change – modifying a few lines of the system prompt – and the quality and tone of the responses would shift dramatically. We had no way of quantifying how much, or to even confirm the quality of the responses. Coding for “vibes” might work for low-stakes projects, but when your customers are enterprise companies with strict compliance requirements, this doesn't cut it. We needed to lean on something more robust to enable us to make data-driven decisions. In the world of agents, this is almost always **evaluations.**
+
+### The Evals Problem
+
+Evaluating agents is hard. This is the single biggest lesson I learned at Optro. The idea is to write "unit tests" for our agents — take the agent's output as input, and produce some metric for quality. But what does "quality" even mean? Is it always the same? Does it depend on the task?
+
+Below is a simplified version of unit tests for a method we would typically write for classic software. We `assert` certain outcomes, and if comprehensive enough, we can be fairly confident that our method is **correct**. Correctness in this case stems from the fact that our method is deterministic. For a given set of inputs, we always expect the same output.
+
+```python
+def strlen(s: str):
+    return len(s)
+
+### sample test cases
+assert strlen("") == 0
+assert strlen("hello") == 5
+```
+
+Agents break this contract entirely — the same input rarely produces the same output (with a caveat as always, read [this brilliant article from Thinking Machines](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) if interested).
+
+This means the same user query can produce vastly different results. On top of this, a single chat session can trigger tens or hundreds of tool calls, any of which could go wrong. We need confidence in the correctness and quality of each one.
+
+### LLM-as-a-Judge
+
+```python
+def judge(query: str, response: str):
+    verdict = llm.call(f"""
+        Score this response 1-5 for each of the following criteria: correctness, relevance, professional tone.
+        Query: {query}
+        Response: {response}
+    """
+    )
+
+### A list of curated test cases
+for test in golden_dataset:
+    scores = judge(test.query, agent.run(test.query))
+```
+
+The idea is fairly simple (although not easy to execute). We have a second LLM evaluate the agent's output against a rubric. This rubric is key — it must be defined up-front and fine-tuned to your needs. Different applications and domains call for different metrics: latency, correctness, tone, length of output, and so on. Get the rubric right, and your evaluations become genuinely useful.
+
+It may seem counter-intuitive to use a second LLM to judge the first. If its outputs are also non-deterministic, how can we trust it?
+
+The key insight is that the judge doesn't need to be right every time — it needs to be consistent. When the harness changes, the judge's scores shift with it, producing a measurable signal we can act on. That's the goal.
+
+At Optro, we leveraged Mlflow for evals [(read their blog post](https://mlflow.org/blog/llm-as-judge/) for a more in-depth guide into LLM-as-a-judge). Mlflow has pre-built scorers that we leveraged, but we had also built hundreds of custom internal scorers to for certain use-cases. That's the nice thing about Mlflow — you get strong performance by default, and the ability to customize as needed.
+
+### Sample Test Case
+
+Let’s ground this in a concrete example. A common workflow for auditors would be to ensure that their highest-rated risks are mapped to controls in the system, and surfacing relevant controls for the unmapped risks. This is a highly manual process — a company can have hundreds or even thousands of risks in their system, which can take an auditor days to process, let alone analyze for common themes and gaps.
+
+Related to that flow, an auditor could ask the Assistant: “Summarize my highest-rated risks are not mapped to any controls?”
+
+We can curate a test case for this query, sampled as a JSON file, with expected outputs and tool calls at each step.
+
+```json
+{
+  "id": "test_unmapped_high_risks_001",
+  "query": "Which of my highest-rated risks are not mapped to any controls?",
+  "expected_tool_calls": [
+    {
+      "tool": "query_data",
+      "inputs": {
+        "entity": "risks",
+        "filters": { "rating": { "gte": 4 } },
+        "order_by": "rating",
+        "order_dir": "desc",
+        "include": ["controls"]
+      }
+    }
+  ],
+  "expected_output": {
+    "risks": [
+      {
+        "id": "risk-1",
+        "name": "Third-party data access",
+        "rating": 5,
+        "controls": []
+      }
+    ]
+  },
+  "judge_rubric": {
+    "tool_call_match": "Did the agent call query_data with a rating filter and sideload controls?",
+    "filter_logic": "Did the agent filter for controls.length == 0, not just return all risks?",
+    "correctness": "Are the returned risks actually high-rated and missing controls?",
+    "completeness": "Did the agent return a summary of all unmapped risks, not just the first one or a subset?"
+  }
+}
+```
+
+The `judge_rubric` is the most interesting part. We send each of these criteria to the judge LLM, and have it evaluate the agent’s tool calls and output based on our scorers.
+
+One thing we learned quickly is that you don't want to evaluate the agent's process too rigidly. Penalizing unexpected tool calls can be misleading. In practice, an agent might fail on its first attempt, recover, and still arrive at the correct answer. LLMs with tight feedback loops will often try different paths to get there when an error occurs. What matters is the end result, not the exact route taken.
+
+The key insight is this: **tool call matching is a proxy metric, not the real metric**. In the world of auditing specifically, the real metric is correctness – whether the user got the right answer or not based on their query. Regardless, there is still value in understanding how the agent got there.
+
+### What Evals Unlocked
+
+Let’s get back on track. Our entire goal with writing evals for our agent was to evaluate the quality of outputs, and have a clear and measurable signal for iterating on the harness. With evals in place, whenever a dev could come along and make a change to the harness, we had a CI job in place to automate eval runs and flag any meaningful drops in quality.
+
+Evals replaced gut feeling with data. We aimed for 100% pass rates, knowing that metric is only as strong as the underlying scorers, rubrics, and test cases — but even an imperfect signal was miles ahead of coding for "vibes". For the first time, we could make confident, data-driven decisions about changes to the harness.
+
+But evals only tell half the story. They give you confidence before you ship, they say nothing about what happens after.
+
+### Observability in Production
+
+Getting your agent to pass evals in a controlled environment is one thing. Making sure it behaves correctly when real customers are using it in production is another problem entirely.
+
+With classic software, observability is relatively straightforward. You instrument your code, collect logs, monitor error rates, and set up alerts when things go wrong. The failure modes are well-understood. With agents, the surface area is much larger. A single user query can trigger a chain of ten tool calls, each of which could fail silently, return unexpected data, or send the agent down the wrong path entirely. By the time the user sees a bad response, you may have no idea where things went wrong.
+
+At Optro, we quickly realized we needed visibility into every step of the agent's reasoning, not just the final output. This meant logging every LLM call, every tool invocation, every intermediate response, and every retry. Think of it less like application logging and more like a flight recorder. You essentially want a complete trace of everything that happened, in order, so you can reconstruct exactly what the agent did and why when you need to.
+
+The tracing primitives we leaned on were straightforward.
+
+- Unique session ID per conversation
+- Span for each tool call with its inputs and outputs
+- Latency and token counts on every LLM call
+- Top-level status indicating whether the session ended successfully or hit a guardrail.
+
+With this in place, when a customer flagged a bad response, we could pull up the full trace and pinpoint exactly where things went sideways.
+
+The other thing observability unlocked was pattern recognition at scale. Rather than investigating individual failures in isolation, we could aggregate traces across thousands of sessions and spot systemic issues. This fed directly back into our evals suite. Real production failures became new test cases in our golden dataset, closing the loop between what we were testing and what was actually going wrong in the wild.
+
+### Conclusion
+
+Building the Optro Assistant taught me that the hard parts of agent development are rarely the parts you expect going in. Getting an LLM to produce a reasonable response to a single query is surprisingly easy. Getting it to do so reliably, across thousands of different users, queries, and edge cases, while giving you the confidence to keep iterating without breaking things, that's the real engineering challenge. Users will use your products in ways that you can never imagine, and especially in the days of AI, you need to be prepared for that.
+
+The lesson learned across every stage here is the same: you need feedback loops at every level. Evals give you a feedback loop for harness changes. Observability gives you a feedback loop for production behavior. Together, they give you the confidence you need to iterate on your product fast without flying blind, and having the confidence that you’ll be able to catch any issues or regressions at scale.
+
+In the next post, we'll go deeper on the search strategy that powered the Assistant's data retrieval — how we balanced keyword matching with semantic vector search, and what we learned about when each approach wins.
