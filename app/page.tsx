@@ -7,21 +7,13 @@ export default function Page() {
         Zaki Machfj
       </h1>
       <p className="mb-4">
-        {`I'm a product-focused and customer-facing builder at heart. I currently work at `}
+        {`I'm a product-focused and customer-facing builder at heart. Currently a Software Engineer at `}
         <a
           className="underline underline-offset-4 decoration-black/80 hover:decoration-black/50 transition-colors duration-200"
           href="https://www.stripe.com"
           target="__blank"
         >
           Stripe
-        </a>
-        {` as a Software Engineer on `}
-        <a
-          className="underline underline-offset-4 decoration-black/80 hover:decoration-black/50 transition-colors duration-200"
-          href="https://stripe.com/en-ca/partners"
-          target="__blank"
-        >
-          Ecosystem
         </a>
         .{` Previously built AI agents and backend systems at `}
         <a
